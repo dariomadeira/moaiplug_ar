@@ -2,11 +2,11 @@
   "id": "moai_ar",
   "tag": "ar",
   "nombre": "Moai Argentina",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "minContrato": 1,
   "maxContrato": 1,
   "clase": "com.infomak.moai.ar.MoaiArPlugin",
-  "sha256": "1c2d6f2270ff8a2bf331f136a3a91cbafbc775348d107d7aeb8ad2f9efce1194",
+  "sha256": "fb7ef21244b1dc81a6caf19384d132dcfd126222b66be236a04761a645e72d99",
   "canalInicial": "telefe",
   "canales": [
     {

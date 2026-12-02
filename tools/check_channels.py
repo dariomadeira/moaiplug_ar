@@ -37,6 +37,14 @@ FLOW_SEED_URLS = [
     "https://cdn-py.cvattv.com.ar/live/c4eds/TELEFUTURO_C4/SA_Live_dash_enc/TELEFUTURO_C4.mpd",
 ]
 
+# Seeds de respaldo: caen en el pool edge-liveXX-hr, que entrega tokens
+# válidos incluso cuando el edge normal (-sl) rechaza la IP.
+FLOW_FALLBACK_SEED_URLS = [
+    "https://cdn.cvattv.com.ar/live/c7eds/C5N/SA_Live_dash_cenc/C5N.mpd",
+    "https://cdn.cvattv.com.ar/live/c3eds/ESPNHD/SA_Live_dash_cenc/ESPNHD.mpd",
+    "https://cdn.cvattv.com.ar/live/c6eds/Canal_90/SA_Live_dash_cenc/Canal_90.mpd",
+]
+
 FLOW_MARKERS = [
     "cvattv.com.ar",
     "cvattv.com.py",
@@ -79,23 +87,53 @@ def probe_flow_seed(seed_url):
         m = TOK_PATTERN.search(loc)
         if m:
             parsed = urlparse(loc)
-            return parsed.netloc.split(":")[0], m.group(1)
+            return parsed.netloc.split(":")[0], m.group(1), urljoin(current, loc)
         current = urljoin(current, loc)
     return None
 
 
+def flow_token_playable(final_url):
+    """True si la URL final del seed responde 2xx (edge operativo)."""
+    headers = {
+        "User-Agent": DEFAULT_UA,
+        "Origin": "https://portal.app.flow.com.ar",
+        "Referer": "https://portal.app.flow.com.ar/",
+    }
+    try:
+        req = urllib.request.Request(final_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
 def get_flow_token():
+    """Token validado: normal primero, respaldo -hr después.
+
+    Si ningún seed valida, conserva el primer token obtenido (comportamiento
+    anterior) para no cambiar el diagnóstico cuando la falla es transitoria.
+    """
     global g_cached_token, g_cached_time
     now = time.time()
     if g_cached_token and (now - g_cached_time) < 50:
         return g_cached_token
 
-    for seed in FLOW_SEED_URLS:
-        tok = probe_flow_seed(seed)
-        if tok:
-            g_cached_token = tok
+    first = None
+    for seed in FLOW_SEED_URLS + FLOW_FALLBACK_SEED_URLS:
+        info = probe_flow_seed(seed)
+        if not info:
+            continue
+        if first is None:
+            first = info
+        if flow_token_playable(info[2]):
+            g_cached_token = (info[0], info[1])
             g_cached_time = now
-            return tok
+            return g_cached_token
+
+    if first is not None:
+        g_cached_token = (first[0], first[1])
+        g_cached_time = now
+        return g_cached_token
     return None
 
 

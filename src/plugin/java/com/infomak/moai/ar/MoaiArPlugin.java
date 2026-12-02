@@ -20,6 +20,13 @@ import java.util.regex.Pattern;
 /**
  * Plugin .dex v1 — catálogo optimizado (canales operativos desde master.json de pascua).
  *
+ * v1.8.1:
+ *  - Flow: valida el token antes de cachearlo. Si el edge asignado rechaza
+ *    la URL final (403/503), prueba los seeds históricos y, si ninguno anda,
+ *    usa seeds de respaldo que caen en el pool -hr (operativo desde redes
+ *    con IP bloqueada por Flow, p.ej. Starlink). Si nada valida, conserva
+ *    el comportamiento anterior.
+ *
  * v1.8.0:
  *  - Logos por tema: logoLight / logoDark en manifest.json, servidos desde
  *    assets/logos/{light,dark}/<id>.png (tools/build_logos.py). "logo" sin
@@ -108,6 +115,15 @@ public final class MoaiArPlugin implements IPlugin {
         "https://cdn-py.cvattv.com.ar/live/c4eds/TELEFUTURO_C4/SA_Live_dash_enc/TELEFUTURO_C4.mpd",
     };
 
+    // Seeds de respaldo (v1.8.1): caen en el pool edge-liveXX-hr, que responde
+    // con token válido incluso cuando el edge normal (-sl) rechaza la IP.
+    // Solo se usan si los seeds normales no superan la validación 2xx.
+    private static final String[] FLOW_FALLBACK_SEED_URLS = {
+        "https://cdn.cvattv.com.ar/live/c7eds/C5N/SA_Live_dash_cenc/C5N.mpd",
+        "https://cdn.cvattv.com.ar/live/c3eds/ESPNHD/SA_Live_dash_cenc/ESPNHD.mpd",
+        "https://cdn.cvattv.com.ar/live/c6eds/Canal_90/SA_Live_dash_cenc/Canal_90.mpd",
+    };
+
     private static final int MAX_REDIRECTS = 5;
 
     /** Regex para extraer tok_[...] del path (fiel a FlowTokenManager.TOK_PATTERN). */
@@ -146,7 +162,7 @@ public final class MoaiArPlugin implements IPlugin {
         return new PluginManifest(
             "moai_ar",
             "Moai Argentina",
-            "1.8.0",
+            "1.8.1",
             1,
             1,
             CANALES,
@@ -279,34 +295,91 @@ public final class MoaiArPlugin implements IPlugin {
     }
 
     /**
-     * Devuelve [host, tok] cacheando por ~45-60 s.
-     * Fiel a FlowTokenManager.getFreshToken/refreshToken.
+     * Devuelve [host, tok] cacheando por ~45-60 s (fiel a FlowTokenManager).
+     *
+     * v1.8.1: valida la URL final del seed antes de cachear:
+     *   1) seeds históricos (camino normal),
+     *   2) seeds de respaldo que caen en edges -hr,
+     *   3) si ninguno valida, primer token obtenido (comportamiento anterior).
      */
     private static synchronized String[] getFreshToken() {
         final long now = System.currentTimeMillis();
         if (sCachedHost != null && sCachedTok != null && now - sCachedAt < sCachedTtl) {
             return new String[]{ sCachedHost, sCachedTok };
         }
+
+        final long deadline = now + 12000L;
+        String[] firstCandidate = null;
+
+        // 1) Camino normal: seeds históricos de FlowTokenManager.
         for (String seedUrl : FLOW_SEED_URLS) {
-            try {
-                String[] info = probeSeed(seedUrl);
-                if (info != null) {
-                    sCachedHost = info[0];
-                    sCachedTok  = info[1];
-                    sCachedAt   = now;
-                    sCachedTtl  = 45000 + new Random().nextInt(15000);
-                    return info;
-                }
-            } catch (Exception e) {
-                System.err.println("[MoaiAr] seed failed " + seedUrl + ": " + e);
+            String[] info = probeSeedSafe(seedUrl);
+            if (info == null) continue;
+            if (firstCandidate == null) firstCandidate = info;
+            if (isTokenPlayable(info[2])) {
+                return cacheToken(info[0], info[1], now);
             }
+            if (System.currentTimeMillis() > deadline) break;
+        }
+
+        // 2) Respaldo: seeds que caen en el pool -hr (operativo con IP bloqueada).
+        for (String seedUrl : FLOW_FALLBACK_SEED_URLS) {
+            String[] info = probeSeedSafe(seedUrl);
+            if (info == null) continue;
+            if (firstCandidate == null) firstCandidate = info;
+            if (isTokenPlayable(info[2])) {
+                return cacheToken(info[0], info[1], now);
+            }
+            if (System.currentTimeMillis() > deadline) break;
+        }
+
+        // 3) Último recurso: primer token aunque la validación haya fallado.
+        if (firstCandidate != null) {
+            return cacheToken(firstCandidate[0], firstCandidate[1], now);
         }
         return null;
     }
 
+    private static String[] cacheToken(String host, String tok, long now) {
+        sCachedHost = host;
+        sCachedTok  = tok;
+        sCachedAt   = now;
+        sCachedTtl  = 45000 + new Random().nextInt(15000);
+        return new String[]{ host, tok };
+    }
+
+    /** probeSeed sin excepciones: devuelve null si el seed no entrega token. */
+    private static String[] probeSeedSafe(String seedUrl) {
+        try {
+            return probeSeed(seedUrl);
+        } catch (Exception e) {
+            System.err.println("[MoaiAr] seed failed " + seedUrl + ": " + e);
+            return null;
+        }
+    }
+
+    /** Verifica que la URL final del seed (host + tok + path) responda 2xx. */
+    private static boolean isTokenPlayable(String finalUrl) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(finalUrl).openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", DEFAULT_UA);
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            int code = conn.getResponseCode();
+            return code >= 200 && code < 300;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     /**
      * Sigue redirects manualmente (max 5) con followRedirects=false,
-     * como FlowTokenManager.probeSeed. Extrae tok_... del Location.
+     * como FlowTokenManager.probeSeed. Extrae tok_... del Location y
+     * devuelve [host, tok, urlFinal].
      */
     private static String[] probeSeed(String seedUrl) throws Exception {
         String currentUrl = seedUrl;
@@ -316,20 +389,28 @@ public final class MoaiArPlugin implements IPlugin {
             try {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("User-Agent", DEFAULT_UA);
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(10000);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
 
                 int code = conn.getResponseCode();
                 String location = conn.getHeaderField("Location");
 
                 if (location != null && !location.isEmpty()) {
                     String[] info = extractTok(location);
-                    if (info != null) return info;
+                    if (info != null) {
+                        return new String[]{
+                            info[0], info[1], resolveRelative(currentUrl, location)
+                        };
+                    }
                 }
 
                 if (code < 301 || code > 308) {
                     // No redirect: intenta extraer del URL actual.
-                    return extractTok(currentUrl);
+                    String[] info = extractTok(currentUrl);
+                    if (info != null) {
+                        return new String[]{ info[0], info[1], currentUrl };
+                    }
+                    return null;
                 }
 
                 if (location == null || location.isEmpty()) return null;
