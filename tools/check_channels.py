@@ -58,6 +58,8 @@ FLOW_MARKERS = [
     "cvattv.com.py",
     "flow.com.ar",
     "flow.com.py",
+    "flow.com.uy",
+    "app.flow.com",
     "cdn-token.app.flow.com.ar",
 ]
 
@@ -285,9 +287,14 @@ def resolve_channel(channel):
         if not tok:
             return None, headers, "Error: no se pudo obtener token Flow CDN"
         rel_path = extract_flow_path(url)
+        flow_origin = (
+            "https://portal.app.flow.com.py"
+            if ".com.py" in url.lower()
+            else "https://portal.app.flow.com.ar"
+        )
         url = f"https://{tok[0]}/{tok[1]}/{rel_path}"
-        headers["Origin"] = "https://portal.app.flow.com.ar"
-        headers["Referer"] = "https://portal.app.flow.com.ar/"
+        headers.setdefault("Origin", flow_origin)
+        headers.setdefault("Referer", flow_origin + "/")
 
     return url, headers, None
 

@@ -18,14 +18,18 @@ import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import javax.crypto.Cipher;
+import javax.crypto.spec.SecretKeySpec;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
@@ -33,6 +37,16 @@ import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Plugin .dex v1 — catálogo optimizado (canales operativos desde master.json de pascua).
+ *
+ * v1.8.3:
+ *  - Flow: seeds remotos dinámicos (prueba.json cifrado AES-128-ECB, cache 24 h)
+ *    integrados como escalón adicional en la cascada de getFreshToken(), pasando
+ *    por la misma validación MPD + init segment de v1.8.2.
+ *  - Flow PY / UY: se agregan flow.com.uy y app.flow.com a FLOW_MARKERS; para
+ *    canales .com.py se inyecta Origin/Referer de portal.app.flow.com.py sin
+ *    pisar headers ya definidos por el canal.
+ *  - Reintento ante 403: si ResolveRequest.getFallbackIndex() > 0 se invalida
+ *    la caché del token Flow para forzar un token fresco.
  *
  * v1.8.2:
  *  - Flow: el CDN puede servir el MPD (.mpd) aunque el token no sirva para
@@ -158,6 +172,15 @@ public final class MoaiArPlugin implements IPlugin {
         "201.235.66.114",
     };
 
+    // v1.8.3: seeds remotos cifrados (base64 + AES-128-ECB), cacheados 24 h.
+    // Se consultan solo si los seeds locales no logran un token validado.
+    private static final String FLOW_REMOTE_SEED_URL =
+        "https://raw.githubusercontent.com/monchotv/MonchoApps/refs/heads/main/prueba.json";
+    private static final String FLOW_SEED_AES_KEY = "3e1g9x52z15b2u54";
+    private static final long SEEDS_TTL_MS = 86400000L;
+    private static final long SEEDS_FAIL_TTL_MS = 300000L;
+    private static final Pattern JSON_STR_PATTERN = Pattern.compile("\"((?:\\\\.|[^\"\\\\])*)\"");
+
     private static final int MAX_REDIRECTS = 5;
 
     /** Regex para extraer tok_[...] del path (fiel a FlowTokenManager.TOK_PATTERN). */
@@ -174,14 +197,17 @@ public final class MoaiArPlugin implements IPlugin {
     // ---- hosts / marcadores para detectar el sistema de cada canal ----
     private static final String[] FLOW_MARKERS = {
         "cvattv.com.ar", "cvattv.com.py", "flow.com.ar", "flow.com.py",
-        "cdn-token.app.flow.com.ar",
+        "flow.com.uy", "app.flow.com", "cdn-token.app.flow.com.ar",
     };
 
     // ---- Estado cacheado del token (volatile en Java; usamos synchronized) ----
-    private static String sCachedHost;
-    private static String sCachedTok;
-    private static long   sCachedAt;
-    private static long   sCachedTtl;
+    private static String   sCachedHost;
+    private static String   sCachedTok;
+    private static long     sCachedAt;
+    private static long     sCachedTtl;
+    private static String[] sRemoteSeeds;
+    private static long     sRemoteSeedsAt;
+    private static long     sRemoteSeedsTtl;
 
     private static final List<PluginChannel> CANALES;
     static {
@@ -201,7 +227,7 @@ public final class MoaiArPlugin implements IPlugin {
         return new PluginManifest(
             "moai_ar",
             "Moai Argentina",
-            "1.8.2",
+            "1.8.3",
             1,
             1,
             CANALES,
@@ -225,15 +251,25 @@ public final class MoaiArPlugin implements IPlugin {
         String url = e.url;
         final boolean flow = isFlow(e.url);
         if (flow) {
-            String[] token = getFreshToken();
+            final boolean forceRefresh = request.getFallbackIndex() > 0;
+            String[] token = getFreshToken(forceRefresh);
             if (token == null) {
                 throw new RuntimeException("MoaiAr: no se obtuvo token Flow CDN");
             }
             final String relPath = extractRelativePath(e.url);
             url = "https://" + token[0] + "/" + token[1] + "/" + relPath;
-            // Headers para la CDN Flow (fiel a hydrateFlowHeaders / chooseHeaders).
-            headers.put("Origin",  "https://portal.app.flow.com.ar");
-            headers.put("Referer", "https://portal.app.flow.com.ar/");
+            // Headers para la CDN Flow (fiel a hydrateFlowHeaders: distingue PY vs AR
+            // y respeta Origin/Referer si el canal ya los define en el catálogo).
+            final boolean py = e.url.toLowerCase(Locale.US).contains(".com.py");
+            final String flowOrigin = py
+                ? "https://portal.app.flow.com.py"
+                : "https://portal.app.flow.com.ar";
+            if (!hasHeaderIgnoreCase(headers, "Origin")) {
+                headers.put("Origin", flowOrigin);
+            }
+            if (!hasHeaderIgnoreCase(headers, "Referer")) {
+                headers.put("Referer", flowOrigin + "/");
+            }
         }
 
         final String format = formatFor(url);
@@ -241,6 +277,16 @@ public final class MoaiArPlugin implements IPlugin {
         DrmInfo drm = drmFor(e.drm);
 
         return new ResolveResult(url, headers, drm, format, 0L);
+    }
+
+    private static boolean hasHeaderIgnoreCase(Map<String, String> headers, String name) {
+        for (String k : headers.keySet()) {
+            if (k != null && k.equalsIgnoreCase(name)) {
+                String v = headers.get(k);
+                return v != null && !v.trim().isEmpty();
+            }
+        }
+        return false;
     }
 
     /**
@@ -336,25 +382,39 @@ public final class MoaiArPlugin implements IPlugin {
     /**
      * Devuelve [host, tok] cacheando por ~45-60 s (fiel a FlowTokenManager).
      *
-     * v1.8.1: valida la URL final del seed antes de cachear:
-     *   1) seeds históricos (camino normal),
-     *   2) seeds de respaldo que caen en edges -hr,
-     *   3) si ninguno valida, primer token obtenido (comportamiento anterior).
+     * v1.8.3:
+     *   - Si forceRefresh es true (fallbackIndex > 0), invalida la caché actual.
+     *   - Suma seeds remotos (prueba.json cifrado AES-128-ECB, cache 24 h) como
+     *     escalón adicional tras los seeds locales y antes del redirector fijo.
      */
-    private static synchronized String[] getFreshToken() {
+    private static synchronized String[] getFreshToken(boolean forceRefresh) {
         final long now = System.currentTimeMillis();
+        if (forceRefresh) {
+            sCachedHost = null;
+            sCachedTok  = null;
+            sCachedAt   = 0L;
+        }
         if (sCachedHost != null && sCachedTok != null && now - sCachedAt < sCachedTtl) {
             return new String[]{ sCachedHost, sCachedTok };
         }
 
         final long deadline = now + 18000L;
         final String[][] first = new String[1][];
+        final Set<String> triedDns = new HashSet<String>();
+        String[] remoteSeeds = null;
         String[] ok;
 
-        // 1) Camino normal: DNS del CDN (comportamiento histórico).
-        ok = validateSeeds(FLOW_SEED_URLS, null, first, now, deadline);
+        // 1) Camino normal: DNS del CDN con seeds locales + respaldo -hr.
+        ok = validateSeeds(FLOW_SEED_URLS, null, triedDns, first, now, deadline);
         if (ok == null && System.currentTimeMillis() <= deadline) {
-            ok = validateSeeds(FLOW_FALLBACK_SEED_URLS, null, first, now, deadline);
+            ok = validateSeeds(FLOW_FALLBACK_SEED_URLS, null, triedDns, first, now, deadline);
+        }
+        // 1b) v1.8.3: seeds remotos (prueba.json, cache 24 h) si los locales no validaron.
+        if (ok == null && System.currentTimeMillis() <= deadline) {
+            remoteSeeds = loadRemoteSeeds(now);
+            if (remoteSeeds.length > 0) {
+                ok = validateSeeds(remoteSeeds, null, triedDns, first, now, deadline);
+            }
         }
 
         // 2) Respaldo v1.8.2: mismo seed por IP fija de un redirector que no
@@ -362,9 +422,14 @@ public final class MoaiArPlugin implements IPlugin {
         for (int i = 0; ok == null && i < FLOW_REDIRECTOR_IPS.length; i++) {
             if (System.currentTimeMillis() > deadline) break;
             final String ip = FLOW_REDIRECTOR_IPS[i];
-            ok = validateSeeds(FLOW_SEED_URLS, ip, first, now, deadline);
+            final Set<String> triedPinned = new HashSet<String>();
+            ok = validateSeeds(FLOW_SEED_URLS, ip, triedPinned, first, now, deadline);
             if (ok == null && System.currentTimeMillis() <= deadline) {
-                ok = validateSeeds(FLOW_FALLBACK_SEED_URLS, ip, first, now, deadline);
+                ok = validateSeeds(FLOW_FALLBACK_SEED_URLS, ip, triedPinned, first, now, deadline);
+            }
+            if (ok == null && remoteSeeds != null && remoteSeeds.length > 0
+                    && System.currentTimeMillis() <= deadline) {
+                ok = validateSeeds(remoteSeeds, ip, triedPinned, first, now, deadline);
             }
         }
 
@@ -378,12 +443,88 @@ public final class MoaiArPlugin implements IPlugin {
     }
 
     /**
+     * Descarga y descifra prueba.json (base64 + AES-128-ECB/PKCS5Padding).
+     * Cachea 24 h si tiene éxito, o 5 min en caso de error para no penalizar
+     * cada resolve() cuando no hay acceso a GitHub.
+     */
+    static synchronized String[] loadRemoteSeeds(long now) {
+        if (sRemoteSeeds != null && now - sRemoteSeedsAt < sRemoteSeedsTtl) {
+            return sRemoteSeeds;
+        }
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(FLOW_REMOTE_SEED_URL).openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", DEFAULT_UA);
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
+            if (conn.getResponseCode() != 200) {
+                throw new RuntimeException("HTTP " + conn.getResponseCode());
+            }
+            String b64 = readText(conn.getInputStream(), 32768).trim();
+            byte[] encrypted = decodeBase64(b64);
+            Cipher cipher = Cipher.getInstance("AES/ECB/PKCS5Padding");
+            cipher.init(Cipher.DECRYPT_MODE,
+                new SecretKeySpec(FLOW_SEED_AES_KEY.getBytes("UTF-8"), "AES"));
+            String plain = new String(cipher.doFinal(encrypted), "UTF-8").trim();
+
+            List<String> urls = new ArrayList<String>();
+            Matcher m = JSON_STR_PATTERN.matcher(plain);
+            while (m.find()) {
+                String u = m.group(1).replace("\\/", "/").trim();
+                if (u.startsWith("http://") || u.startsWith("https://")) {
+                    urls.add(u);
+                }
+            }
+            sRemoteSeeds = urls.toArray(new String[urls.size()]);
+            sRemoteSeedsAt = now;
+            sRemoteSeedsTtl = sRemoteSeeds.length > 0 ? SEEDS_TTL_MS : SEEDS_FAIL_TTL_MS;
+            return sRemoteSeeds;
+        } catch (Exception e) {
+            System.err.println("[MoaiAr] remote seeds failed: " + e);
+            sRemoteSeeds = new String[0];
+            sRemoteSeedsAt = now;
+            sRemoteSeedsTtl = SEEDS_FAIL_TTL_MS;
+            return sRemoteSeeds;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** Decodificador Base64 estándar sin depender de android.util.Base64 ni API 26. */
+    private static byte[] decodeBase64(String input) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream((input.length() * 3) / 4);
+        int accum = 0;
+        int bits = 0;
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
+            int v;
+            if (c >= 'A' && c <= 'Z') v = c - 'A';
+            else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+            else if (c >= '0' && c <= '9') v = c - '0' + 52;
+            else if (c == '+' || c == '-') v = 62;
+            else if (c == '/' || c == '_') v = 63;
+            else if (c == '=') break;
+            else continue;
+            accum = (accum << 6) | v;
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                out.write((accum >> bits) & 0xff);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /**
      * Prueba una lista de seeds (con DNS normal o con IP fija) y devuelve el
      * primero cuyo token permita reproducir un segmento real.
      */
     private static String[] validateSeeds(String[] seeds, String pinnedIp,
-                                          String[][] first, long now, long deadline) {
+                                          Set<String> tried, String[][] first,
+                                          long now, long deadline) {
         for (String seedUrl : seeds) {
+            if (seedUrl == null || !tried.add(seedUrl)) continue;
             String[] info = pinnedIp == null
                 ? probeSeedSafe(seedUrl)
                 : probeSeedPinnedSafe(pinnedIp, seedUrl);
