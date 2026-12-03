@@ -16,9 +16,12 @@ Uso:
 
 import argparse
 import concurrent.futures
+import http.client
 import json
 import os
 import re
+import socket
+import ssl
 import sys
 import time
 import urllib.error
@@ -45,6 +48,11 @@ FLOW_FALLBACK_SEED_URLS = [
     "https://cdn.cvattv.com.ar/live/c6eds/Canal_90/SA_Live_dash_cenc/Canal_90.mpd",
 ]
 
+# v1.8.2: redirector AR alcanzable por IP fija. El DNS de cdn.cvattv.com.ar
+# puede devolver un nodo que responde 403 a la IP del cliente; este nodo sigue
+# entregando el 302 con token valido.
+FLOW_REDIRECTOR_IPS = ["201.235.66.114"]
+
 FLOW_MARKERS = [
     "cvattv.com.ar",
     "cvattv.com.py",
@@ -62,7 +70,49 @@ g_cached_token = None
 g_cached_time = 0
 
 
-def probe_flow_seed(seed_url):
+def normalize_url(url):
+    """Quita el :443 explicito que agrega el CDN (Qwilt rechaza ese Host)."""
+    return re.sub(r"^(https?://[^/]+):443(?=/|$)", r"\1", url)
+
+
+def _pinned_seed(ip, seed_url):
+    """Pide el seed conectando a la IP pero con SNI/Host del seed."""
+    u = urlparse(seed_url)
+    host = u.netloc.split(":")[0]
+    path = u.path + (("?" + u.query) if u.query else "")
+    ctx = ssl.create_default_context()
+    raw = socket.create_connection((ip, 443), 10)
+    sock = ctx.wrap_socket(raw, server_hostname=host)
+    conn = http.client.HTTPSConnection(ip, 443, timeout=10, context=ctx)
+    conn.sock = sock
+    try:
+        conn.request("GET", path, headers={
+            "Host": host,
+            "User-Agent": DEFAULT_UA,
+            "Accept": "*/*",
+            "Connection": "close",
+        })
+        resp = conn.getresponse()
+        loc = resp.getheader("Location")
+        resp.read(512)
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    if not loc:
+        return None
+    m = TOK_PATTERN.search(loc)
+    if not m:
+        return None
+    final = normalize_url(urljoin(seed_url, loc))
+    return urlparse(final).netloc.split(":")[0], m.group(1), final
+
+
+def probe_flow_seed(seed_url, pinned_ip=None):
+    if pinned_ip:
+        return _pinned_seed(pinned_ip, seed_url)
+
     current = seed_url
     for _ in range(5):
         req = urllib.request.Request(current, headers={"User-Agent": DEFAULT_UA})
@@ -86,14 +136,18 @@ def probe_flow_seed(seed_url):
 
         m = TOK_PATTERN.search(loc)
         if m:
-            parsed = urlparse(loc)
-            return parsed.netloc.split(":")[0], m.group(1), urljoin(current, loc)
+            final = normalize_url(urljoin(current, loc))
+            return urlparse(final).netloc.split(":")[0], m.group(1), final
         current = urljoin(current, loc)
     return None
 
 
 def flow_token_playable(final_url):
-    """True si la URL final del seed responde 2xx (edge operativo)."""
+    """MPD 200 con XML DASH y, si hay segmentos, init .mp4 real (ftyp).
+
+    Un MPD 200 solo no alcanza: el CDN puede servir el manifest aunque el
+    token no autorice los segmentos (el caso que rompia los canales Flow).
+    """
     headers = {
         "User-Agent": DEFAULT_UA,
         "Origin": "https://portal.app.flow.com.ar",
@@ -101,17 +155,40 @@ def flow_token_playable(final_url):
     }
     try:
         req = urllib.request.Request(final_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            return 200 <= resp.status < 300
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if resp.status != 200:
+                return False
+            final = normalize_url(resp.geturl())
+            mpd = resp.read(262144).decode("utf-8", "replace")
+    except Exception:
+        return False
+
+    if "<MPD" not in mpd:
+        return False
+
+    reps = re.findall(r'<Representation[^>]*\bid="([^"]+)"', mpd)
+    inis = re.findall(r'\binitialization="([^"]+)"', mpd)
+    if not reps or not inis:
+        return True
+
+    init = inis[0].replace("$RepresentationID$", reps[0])
+    seg_url = final.rsplit("/", 1)[0] + "/" + init
+    try:
+        req = urllib.request.Request(seg_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if resp.status != 200:
+                return False
+            head = resp.read(8)
+        return head[4:8] == b"ftyp"
     except Exception:
         return False
 
 
 def get_flow_token():
-    """Token validado: normal primero, respaldo -hr después.
+    """Token validado: camino normal (DNS) primero, IP fija después.
 
-    Si ningún seed valida, conserva el primer token obtenido (comportamiento
-    anterior) para no cambiar el diagnóstico cuando la falla es transitoria.
+    v1.8.2: si el DNS del CDN devuelve un nodo que rechaza la IP (403 en MPD
+    y/o segmentos), se reintenta el mismo seed por el redirector alternativo.
     """
     global g_cached_token, g_cached_time
     now = time.time()
@@ -119,8 +196,12 @@ def get_flow_token():
         return g_cached_token
 
     first = None
-    for seed in FLOW_SEED_URLS + FLOW_FALLBACK_SEED_URLS:
-        info = probe_flow_seed(seed)
+    attempts = [(None, s) for s in FLOW_SEED_URLS + FLOW_FALLBACK_SEED_URLS]
+    for ip in FLOW_REDIRECTOR_IPS:
+        attempts += [(ip, s) for s in FLOW_SEED_URLS + FLOW_FALLBACK_SEED_URLS]
+
+    for ip, seed in attempts:
+        info = probe_flow_seed(seed, ip)
         if not info:
             continue
         if first is None:

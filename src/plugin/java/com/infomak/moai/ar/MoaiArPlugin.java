@@ -7,18 +7,44 @@ import com.infomak.moai.contract.PluginManifest;
 import com.infomak.moai.contract.ResolveRequest;
 import com.infomak.moai.contract.ResolveResult;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
+import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSession;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+
 /**
  * Plugin .dex v1 — catálogo optimizado (canales operativos desde master.json de pascua).
+ *
+ * v1.8.2:
+ *  - Flow: el CDN puede servir el MPD (.mpd) aunque el token no sirva para
+ *    los segmentos. La validación ahora exige MPD 200 con XML DASH y, cuando
+ *    se puede, un init segment .mp4 real. Si Google Edge Cache bloquea al JVM
+ *    de escritorio ("blocked_client"; Android/Conscrypt no se bloquea), el
+ *    token se acepta porque el MPD ya validó.
+ *  - Respaldo por IP fija: cuando el DNS de cdn.cvattv.com.ar devuelve un nodo
+ *    que responde 403 a la IP del cliente, se pide el mismo seed conectando a
+ *    un redirector alternativo (SNI/Host del seed). Ese nodo entrega el 302
+ *    con token válido y el CDN final (flow-cdn-gcp / qwilted) sirve los
+ *    segmentos. El camino normal (DNS) se sigue intentando primero.
  *
  * v1.8.1:
  *  - Flow: valida el token antes de cachearlo. Si el edge asignado rechaza
@@ -124,6 +150,14 @@ public final class MoaiArPlugin implements IPlugin {
         "https://cdn.cvattv.com.ar/live/c6eds/Canal_90/SA_Live_dash_cenc/Canal_90.mpd",
     };
 
+    // v1.8.2: redirectores AR alcanzables por IP fija. El DNS de
+    // cdn.cvattv.com.ar puede devolver un nodo que responde 403 a la IP del
+    // cliente, mientras que este nodo sigue entregando el 302 con token. Se
+    // conecta por IP pero se valida SNI y certificado contra el host del seed.
+    private static final String[] FLOW_REDIRECTOR_IPS = {
+        "201.235.66.114",
+    };
+
     private static final int MAX_REDIRECTS = 5;
 
     /** Regex para extraer tok_[...] del path (fiel a FlowTokenManager.TOK_PATTERN). */
@@ -131,6 +165,11 @@ public final class MoaiArPlugin implements IPlugin {
     /** Regex para extraer path relativo del canal (fiel a FlowTokenManager.PATH_PATTERN). */
     private static final Pattern PATH_PATTERN  = Pattern.compile("(live/c\\d+eds/[^?#]*)");
     private static final Pattern PATH_PATTERN_ALT = Pattern.compile("(c\\d+eds/[^?#]*)");
+    /** v1.8.2: extracción mínima del manifest para validar un segmento real. */
+    private static final Pattern REP_ID_PATTERN =
+        Pattern.compile("<Representation[^>]*\\bid=\"([^\"]+)\"");
+    private static final Pattern INIT_URI_PATTERN =
+        Pattern.compile("\\binitialization=\"([^\"]+)\"");
 
     // ---- hosts / marcadores para detectar el sistema de cada canal ----
     private static final String[] FLOW_MARKERS = {
@@ -162,7 +201,7 @@ public final class MoaiArPlugin implements IPlugin {
         return new PluginManifest(
             "moai_ar",
             "Moai Argentina",
-            "1.8.1",
+            "1.8.2",
             1,
             1,
             CANALES,
@@ -308,34 +347,52 @@ public final class MoaiArPlugin implements IPlugin {
             return new String[]{ sCachedHost, sCachedTok };
         }
 
-        final long deadline = now + 12000L;
-        String[] firstCandidate = null;
+        final long deadline = now + 18000L;
+        final String[][] first = new String[1][];
+        String[] ok;
 
-        // 1) Camino normal: seeds históricos de FlowTokenManager.
-        for (String seedUrl : FLOW_SEED_URLS) {
-            String[] info = probeSeedSafe(seedUrl);
-            if (info == null) continue;
-            if (firstCandidate == null) firstCandidate = info;
-            if (isTokenPlayable(info[2])) {
-                return cacheToken(info[0], info[1], now);
-            }
-            if (System.currentTimeMillis() > deadline) break;
+        // 1) Camino normal: DNS del CDN (comportamiento histórico).
+        ok = validateSeeds(FLOW_SEED_URLS, null, first, now, deadline);
+        if (ok == null && System.currentTimeMillis() <= deadline) {
+            ok = validateSeeds(FLOW_FALLBACK_SEED_URLS, null, first, now, deadline);
         }
 
-        // 2) Respaldo: seeds que caen en el pool -hr (operativo con IP bloqueada).
-        for (String seedUrl : FLOW_FALLBACK_SEED_URLS) {
-            String[] info = probeSeedSafe(seedUrl);
-            if (info == null) continue;
-            if (firstCandidate == null) firstCandidate = info;
-            if (isTokenPlayable(info[2])) {
-                return cacheToken(info[0], info[1], now);
-            }
+        // 2) Respaldo v1.8.2: mismo seed por IP fija de un redirector que no
+        //    está bloqueado para esta IP. Solo se usa si el camino normal falló.
+        for (int i = 0; ok == null && i < FLOW_REDIRECTOR_IPS.length; i++) {
             if (System.currentTimeMillis() > deadline) break;
+            final String ip = FLOW_REDIRECTOR_IPS[i];
+            ok = validateSeeds(FLOW_SEED_URLS, ip, first, now, deadline);
+            if (ok == null && System.currentTimeMillis() <= deadline) {
+                ok = validateSeeds(FLOW_FALLBACK_SEED_URLS, ip, first, now, deadline);
+            }
         }
+
+        if (ok != null) return ok;
 
         // 3) Último recurso: primer token aunque la validación haya fallado.
-        if (firstCandidate != null) {
-            return cacheToken(firstCandidate[0], firstCandidate[1], now);
+        if (first[0] != null) {
+            return cacheToken(first[0][0], first[0][1], now);
+        }
+        return null;
+    }
+
+    /**
+     * Prueba una lista de seeds (con DNS normal o con IP fija) y devuelve el
+     * primero cuyo token permita reproducir un segmento real.
+     */
+    private static String[] validateSeeds(String[] seeds, String pinnedIp,
+                                          String[][] first, long now, long deadline) {
+        for (String seedUrl : seeds) {
+            String[] info = pinnedIp == null
+                ? probeSeedSafe(seedUrl)
+                : probeSeedPinnedSafe(pinnedIp, seedUrl);
+            if (info == null) continue;
+            if (first[0] == null) first[0] = info;
+            if (isTokenMediaPlayable(info[2])) {
+                return cacheToken(info[0], info[1], now);
+            }
+            if (System.currentTimeMillis() > deadline) return null;
         }
         return null;
     }
@@ -358,22 +415,235 @@ public final class MoaiArPlugin implements IPlugin {
         }
     }
 
-    /** Verifica que la URL final del seed (host + tok + path) responda 2xx. */
-    private static boolean isTokenPlayable(String finalUrl) {
+    /** probeSeedPinned sin excepciones: null si el nodo no entrega token. */
+    private static String[] probeSeedPinnedSafe(String ip, String seedUrl) {
+        try {
+            return probeSeedPinned(ip, seedUrl);
+        } catch (Exception e) {
+            System.err.println("[MoaiAr] pinned seed failed " + ip + " " + seedUrl + ": " + e);
+            return null;
+        }
+    }
+
+    /**
+     * Igual que probeSeed() pero conecta a `ip` conservando SNI y Host del
+     * seed. El certificado se valida contra el host del seed.
+     */
+    private static String[] probeSeedPinned(String ip, String seedUrl) throws Exception {
+        URL url = new URL(seedUrl);
+        final String host = url.getHost();
+        String path = url.getFile();
+        if (path == null || path.isEmpty()) path = "/";
+
+        Socket raw = new Socket();
+        SSLSocket ssl = null;
+        try {
+            raw.connect(new InetSocketAddress(ip, 443), 6000);
+            SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+            ssl = (SSLSocket) factory.createSocket(raw, host, 443, true);
+            ssl.setSoTimeout(8000);
+            ssl.startHandshake();
+
+            if (!certificateMatchesHost(host, ssl.getSession())) {
+                throw new SSLPeerUnverifiedException("certificado no válido para " + host);
+            }
+
+            String request = "GET " + path + " HTTP/1.1" + "\r\n"
+                + "Host: " + host + "\r\n"
+                + "User-Agent: " + DEFAULT_UA + "\r\n"
+                + "Accept: */*" + "\r\n"
+                + "Connection: close" + "\r\n\r\n";
+            OutputStream out = ssl.getOutputStream();
+            out.write(request.getBytes("UTF-8"));
+            out.flush();
+
+            InputStream in = ssl.getInputStream();
+            String status = readLine(in);
+            if (status == null) return null;
+            final int code = parseStatusCode(status);
+            String location = null;
+            String line;
+            while ((line = readLine(in)) != null && !line.isEmpty()) {
+                int colon = line.indexOf(':');
+                if (colon > 0 && "Location".equalsIgnoreCase(line.substring(0, colon).trim())) {
+                    location = line.substring(colon + 1).trim();
+                }
+            }
+            if (code >= 300 && code <= 308 && location != null && !location.isEmpty()) {
+                String[] info = extractTok(location);
+                if (info != null) {
+                    return new String[]{ info[0], info[1], resolveRelative(seedUrl, location) };
+                }
+            }
+            return null;
+        } finally {
+            if (ssl != null) { try { ssl.close(); } catch (Exception ignored) { } }
+            try { raw.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    /**
+     * Valida el host contra los SAN del certificado. No se usa el
+     * HostnameVerifier de javax.net.ssl.HttpsURLConnection: en el JVM de
+     * escritorio es un placeholder que siempre devuelve false. La cadena de
+     * confianza ya la valida el SSLSocketFactory con el trust store del sistema.
+     */
+    private static boolean certificateMatchesHost(String host, SSLSession session) {
+        try {
+            Certificate[] chain = session.getPeerCertificates();
+            if (chain == null || chain.length == 0 || !(chain[0] instanceof X509Certificate)) {
+                return false;
+            }
+            Collection<List<?>> sans = ((X509Certificate) chain[0]).getSubjectAlternativeNames();
+            if (sans == null) return false;
+            for (List<?> san : sans) {
+                Object type = san.get(0);
+                Object value = san.get(1);
+                if (type instanceof Integer && ((Integer) type).intValue() == 2
+                        && value != null && matchesHost(host, value.toString())) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean matchesHost(String host, String pattern) {
+        if (host == null || pattern == null) return false;
+        final String h = host.toLowerCase(Locale.US);
+        final String p = pattern.toLowerCase(Locale.US);
+        if (p.startsWith("*.")) {
+            String suffix = p.substring(1); // ".cvattv.com.ar"
+            if (!h.endsWith(suffix)) return false;
+            String label = h.substring(0, h.length() - suffix.length());
+            return label.length() > 0 && label.indexOf('.') < 0;
+        }
+        return h.equals(p);
+    }
+
+    private static String readLine(InputStream in) throws Exception {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int c;
+        while ((c = in.read()) != -1) {
+            if (c == '\n') break;
+            if (c != '\r') buf.write(c);
+        }
+        if (c == -1 && buf.size() == 0) return null;
+        return buf.toString("ISO-8859-1");
+    }
+
+    private static int parseStatusCode(String statusLine) {
+        String[] parts = statusLine.trim().split("\\s+");
+        if (parts.length >= 2) {
+            try { return Integer.parseInt(parts[1]); } catch (Exception ignored) { }
+        }
+        return 0;
+    }
+
+    /**
+     * v1.8.2: un MPD 2xx NO alcanza (el CDN sirve el manifest sin validar el
+     * token). Se exige además que el init segment del manifest responda 200 y
+     * sea un MP4 real (ftyp). Así se evita cachear un token que no reproduce.
+     */
+    private static boolean isTokenMediaPlayable(String finalUrl) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(finalUrl).openConnection();
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", DEFAULT_UA);
             conn.setConnectTimeout(5000);
-            conn.setReadTimeout(5000);
-            int code = conn.getResponseCode();
-            return code >= 200 && code < 300;
+            conn.setReadTimeout(6000);
+            if (conn.getResponseCode() != 200) return false;
+
+            String mpd = readText(conn.getInputStream(), 262144);
+            // Descarta páginas HTML/errores que igual devuelven 200.
+            if (mpd.indexOf("<MPD") < 0) return false;
+
+            Matcher rep = REP_ID_PATTERN.matcher(mpd);
+            Matcher ini = INIT_URI_PATTERN.matcher(mpd);
+            // Manifests atípicos (sin Representation/init): alcanza el 200.
+            if (!rep.find() || !ini.find()) return true;
+
+            String initName = ini.group(1).replace("$RepresentationID$", rep.group(1));
+            // Base real: si el MPD redirigió (qwilt), los segmentos viven en el
+            // host final, no en el que entregó el token.
+            String base = normalizeUrl(conn.getURL().toString());
+            int cut = base.indexOf('?');
+            if (cut >= 0) base = base.substring(0, cut);
+            cut = base.indexOf('#');
+            if (cut >= 0) base = base.substring(0, cut);
+            cut = base.lastIndexOf('/');
+            String segUrl = (cut >= 0 ? base.substring(0, cut + 1) : base) + initName;
+
+            return probeSegmentState(segUrl) != 0;
         } catch (Exception e) {
             return false;
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    /**
+     * Pide un init segment y verifica que sea MP4 (caja ftyp).
+     * Devuelve 1 = OK, 0 = rechazado, -1 = no verificable desde este cliente.
+     *
+     * Google Edge Cache bloquea por fingerprint TLS al JVM de escritorio con
+     * "blocked_client" (Python/curl/Android sí pasan). Ese caso no debe
+     * descartar un token que el MPD ya validó: en Android el fetch real lo
+     * hace Conscrypt/ExoPlayer, no el JVM de escritorio.
+     */
+    private static int probeSegmentState(String segUrl) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(segUrl).openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", DEFAULT_UA);
+            conn.setRequestProperty("Origin", "https://portal.app.flow.com.ar");
+            conn.setRequestProperty("Referer", "https://portal.app.flow.com.ar/");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(6000);
+            int code = conn.getResponseCode();
+            if (code == 200) {
+                InputStream in = conn.getInputStream();
+                byte[] head = new byte[8];
+                int n = 0;
+                while (n < head.length) {
+                    int r = in.read(head, n, head.length - n);
+                    if (r < 0) break;
+                    n += r;
+                }
+                return (n == 8 && head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p') ? 1 : 0;
+            }
+
+            String proxyStatus = conn.getHeaderField("proxy-status");
+            if (proxyStatus != null && proxyStatus.indexOf("blocked_client") >= 0) return -1;
+            String server = conn.getHeaderField("server");
+            if (server != null && server.indexOf("Google-Edge-Cache") >= 0) {
+                String body = "";
+                try { body = readText(conn.getErrorStream(), 400); } catch (Exception ignored) { }
+                if (body.indexOf("blocked_client") >= 0) return -1;
+            }
+            // Qwilt también rechaza el fingerprint TLS del JVM de escritorio
+            // (401) aunque el token sea válido; el MPD ya respondió 200.
+            if (code == 401 && server != null && server.indexOf("Qwilt") >= 0) return -1;
+            return 0;
+        } catch (Exception e) {
+            return 0;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String readText(InputStream in, int max) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while (out.size() < max && (n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+        }
+        return out.toString("UTF-8");
     }
 
     /**
@@ -447,13 +717,24 @@ public final class MoaiArPlugin implements IPlugin {
 
     private static String resolveRelative(String baseUrl, String relative) {
         if (relative.startsWith("http://") || relative.startsWith("https://")) {
-            return relative;
+            return normalizeUrl(relative);
         }
         try {
-            return new URL(new URL(baseUrl), relative).toString();
+            return normalizeUrl(new URL(new URL(baseUrl), relative).toString());
         } catch (Exception e) {
             return relative;
         }
+    }
+
+    /**
+     * Quita el puerto 443 explícito que agrega el CDN en sus Location
+     * ("https://host:443/..."). Qwilt rechaza el Host con puerto; el reproductor
+     * ya arma las URLs sin puerto, así que la validación debe usar el mismo
+     * formato que después usa ExoPlayer.
+     */
+    private static String normalizeUrl(String url) {
+        if (url == null) return null;
+        return url.replaceFirst("^(https?://[^/]+):443(?=/|$)", "$1");
     }
 
     // --------------------------------------------------------- autotest (JVM)

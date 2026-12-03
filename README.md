@@ -28,7 +28,7 @@ altera.
 |---|---|
 | **HLS directo** | Entrega la `.m3u8` tal cual con su `User-Agent` |
 | **DASH / ClearKey** | DASH CENC; convierte `kid:…,k:…` a una **data URI** JSON local (el motor lo consume sin red) |
-| **Flow CDN** | Obtiene un token `tok_` por probe de seeds + redirects, **valida que la URL final responda 2xx** y lo cachea 45-60 s. Si el edge asignado rechaza la IP (403/503), reintenta con seeds de respaldo del pool `-hr` antes de caer al comportamiento anterior |
+| **Flow CDN** | Obtiene un token `tok_` por probe de seeds + redirects y lo cachea 45-60 s. **Valida MPD 200 con XML DASH y un init `.mp4` real** (un 200 del manifest no prueba que los segmentos reproduzcan). Si el DNS del CDN rechaza la IP, reintenta los seeds por el redirector de IP fija `201.235.66.114` (SNI/Host del seed) antes de caer al comportamiento anterior |
 | **directo** | MP4, MP3/AAC y URLs que redirigen a un `.m3u8`: sin pista de MIME, ExoPlayer deduce el tipo |
 
 `resolve()` clasifica el formato por extensión (`hls`, `dash`, `mpegts`,
@@ -179,7 +179,7 @@ Compila contra `com.infomak.moai.contract` (stubs Java en
 |---------------|---------------------------------------------------|
 | id            | `moai_ar`                                         |
 | tag           | `ar`                                              |
-| version       | `1.8.1`                                           |
+| version       | `1.8.2`                                           |
 | minContrato   | 1                                                 |
 | maxContrato   | 1                                                 |
 | canales       | 501 canales                                       |
