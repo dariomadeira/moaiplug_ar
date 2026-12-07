@@ -50,3 +50,30 @@ porque el token lo minteó otra IP. Los tokens duran 48 h y el refresh corre cad
 - Forzar refresh: `gh workflow run refresh.yml --repo dariomadeira/moai-flow-tokens`
 - Revisar salud: `gh run list --repo dariomadeira/moai-flow-tokens --limit 5`
 - Si el formato cambia, actualizar `loadRemoteTokens()` en el plugin.
+
+## Monitoreo y salud
+
+El repo `moai-flow-tokens` tiene un chequeo diario (`health.yml`) que falla si
+hay 0 tokens, si al mejor le quedan menos de 12 h o si no se refrescó en 9 h.
+Cuando eso pasa:
+
+1. dispara `refresh.yml` de inmediato, y
+2. abre/actualiza el issue **"Tokens Flow: refresh caido o por vencer"**
+   asignado a `dariomadeira` (llega por mail).
+
+Cuando vuelve a haber tokens sanos, el mismo workflow comenta y cierra el issue.
+
+### Runbook corto
+
+| Síntoma | Acción |
+|---|---|
+| Issue "Tokens Flow..." | revisar `gh run list --repo dariomadeira/moai-flow-tokens`; si hace falta, `gh workflow run refresh.yml` |
+| 0 tokens en una corrida | reintentar: cada corrida usa listas de proxies distintas |
+| Plugin dice "SHA-256 mismatch" | se actualizó dentro de los 5 min del push; reintentar |
+| Flow anda en unos equipos y no en otros | plugin < 1.8.4 |
+
+### Dónde está todo
+
+- Método completo (arquitectura, generación, mantenimiento, seguridad):
+  [`moai-flow-tokens/docs/METODO.md`](https://github.com/dariomadeira/moai-flow-tokens/blob/main/docs/METODO.md)
+- Caché vivo: <https://raw.githubusercontent.com/dariomadeira/moai-flow-tokens/main/tokens.txt>
