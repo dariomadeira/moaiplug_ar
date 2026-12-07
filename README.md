@@ -179,7 +179,7 @@ Compila contra `com.infomak.moai.contract` (stubs Java en
 |---------------|---------------------------------------------------|
 | id            | `moai_ar`                                         |
 | tag           | `ar`                                              |
-| version       | `1.8.2`                                           |
+| version       | `1.8.4`                                           |
 | minContrato   | 1                                                 |
 | maxContrato   | 1                                                 |
 | canales       | 501 canales                                       |

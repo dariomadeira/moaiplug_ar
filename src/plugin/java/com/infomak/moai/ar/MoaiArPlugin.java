@@ -179,6 +179,22 @@ public final class MoaiArPlugin implements IPlugin {
     private static final String FLOW_SEED_AES_KEY = "3e1g9x52z15b2u54";
     private static final long SEEDS_TTL_MS = 86400000L;
     private static final long SEEDS_FAIL_TTL_MS = 300000L;
+
+    // v1.8.4: cache remoto de tokens YA minteados. El token Flow no estǭ atado
+    // a la IP de quien lo pidi�� (verificado: tokens pedidos desde 5 IPs AR
+    // distintas reproducen MPD + init desde otra red). Un repo pǜblico refresca
+    // la lista cada 6 h, as�� que cualquier usuario la usa aunque su IP no tenga
+    // acceso a ningǧn redirector. Formato de tokens.txt: host|tok|exp (una l��nea).
+    private static final String[] FLOW_TOKENS_URLS = {
+        "https://raw.githubusercontent.com/dariomadeira/moai-flow-tokens/main/tokens.txt",
+        "https://cdn.jsdelivr.net/gh/dariomadeira/moai-flow-tokens@main/tokens.txt",
+        "https://raw.githubusercontent.com/dariomadeira/moai-flow-tokens/refs/heads/main/tokens.txt",
+    };
+    /** Path usado solo para validar un token remoto (canal estable, corto). */
+    private static final String FLOW_TOKEN_PROBE_PATH =
+        "live/c6eds/TelefeHD/SA_Live_dash_enc/TelefeHD.mpd";
+    private static final long TOKENS_TTL_MS = 1800000L;
+    private static final long TOKENS_FAIL_TTL_MS = 300000L;
     private static final Pattern JSON_STR_PATTERN = Pattern.compile("\"((?:\\\\.|[^\"\\\\])*)\"");
 
     private static final int MAX_REDIRECTS = 5;
@@ -208,6 +224,9 @@ public final class MoaiArPlugin implements IPlugin {
     private static String[] sRemoteSeeds;
     private static long     sRemoteSeedsAt;
     private static long     sRemoteSeedsTtl;
+    private static String[] sRemoteTokens;
+    private static long     sRemoteTokensAt;
+    private static long     sRemoteTokensTtl;
 
     private static final List<PluginChannel> CANALES;
     static {
@@ -227,7 +246,7 @@ public final class MoaiArPlugin implements IPlugin {
         return new PluginManifest(
             "moai_ar",
             "Moai Argentina",
-            "1.8.3",
+            "1.8.4",
             1,
             1,
             CANALES,
@@ -252,11 +271,11 @@ public final class MoaiArPlugin implements IPlugin {
         final boolean flow = isFlow(e.url);
         if (flow) {
             final boolean forceRefresh = request.getFallbackIndex() > 0;
-            String[] token = getFreshToken(forceRefresh);
+            final String relPath = extractRelativePath(e.url);
+            String[] token = getFreshToken(forceRefresh, relPath);
             if (token == null) {
                 throw new RuntimeException("MoaiAr: no se obtuvo token Flow CDN");
             }
-            final String relPath = extractRelativePath(e.url);
             url = "https://" + token[0] + "/" + token[1] + "/" + relPath;
             // Headers para la CDN Flow (fiel a hydrateFlowHeaders: distingue PY vs AR
             // y respeta Origin/Referer si el canal ya los define en el catálogo).
@@ -387,7 +406,7 @@ public final class MoaiArPlugin implements IPlugin {
      *   - Suma seeds remotos (prueba.json cifrado AES-128-ECB, cache 24 h) como
      *     escalón adicional tras los seeds locales y antes del redirector fijo.
      */
-    private static synchronized String[] getFreshToken(boolean forceRefresh) {
+    private static synchronized String[] getFreshToken(boolean forceRefresh, String relPath) {
         final long now = System.currentTimeMillis();
         if (forceRefresh) {
             sCachedHost = null;
@@ -404,8 +423,15 @@ public final class MoaiArPlugin implements IPlugin {
         String[] remoteSeeds = null;
         String[] ok;
 
+        // 0) v1.8.4: tokens remotos ya minteados. Funcionan desde cualquier IP
+        //    (no estǭn atados a la de origen) y cubren todos los canales, as��
+        //    que se prueban antes de pelear con seeds y redirectores.
+        ok = validateRemoteTokens(now, deadline, relPath);
+
         // 1) Camino normal: DNS del CDN con seeds locales + respaldo -hr.
-        ok = validateSeeds(FLOW_SEED_URLS, null, triedDns, first, now, deadline);
+        if (ok == null && System.currentTimeMillis() <= deadline) {
+            ok = validateSeeds(FLOW_SEED_URLS, null, triedDns, first, now, deadline);
+        }
         if (ok == null && System.currentTimeMillis() <= deadline) {
             ok = validateSeeds(FLOW_FALLBACK_SEED_URLS, null, triedDns, first, now, deadline);
         }
@@ -438,6 +464,91 @@ public final class MoaiArPlugin implements IPlugin {
         // 3) Último recurso: primer token aunque la validación haya fallado.
         if (first[0] != null) {
             return cacheToken(first[0][0], first[0][1], now);
+        }
+        return null;
+    }
+
+    /**
+     * v1.8.4: descarga el cache remoto de tokens (tokens.txt: host|tok|exp).
+     * Cachea 30 min si tiene Ǹxito, 5 min si falla, para no golpear GitHub en
+     * cada resolve(). Descarta los que vencen en menos de 5 minutos.
+     */
+    static synchronized String[] loadRemoteTokens(long now) {
+        if (sRemoteTokens != null && now - sRemoteTokensAt < sRemoteTokensTtl) {
+            return sRemoteTokens;
+        }
+        String body = null;
+        for (int i = 0; body == null && i < FLOW_TOKENS_URLS.length; i++) {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(FLOW_TOKENS_URLS[i]).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("User-Agent", DEFAULT_UA);
+                conn.setConnectTimeout(4000);
+                conn.setReadTimeout(4000);
+                if (conn.getResponseCode() == 200) {
+                    body = readText(conn.getInputStream(), 65536);
+                }
+            } catch (Exception e) {
+                System.err.println("[MoaiAr] token mirror " + i + " failed: " + e);
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        try {
+            if (body == null) throw new RuntimeException("sin mirror disponible");
+            final long minExp = now / 1000L + 300L;
+            List<String> list = new ArrayList<String>();
+            for (String line : body.split("\n")) {
+                line = line.trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                int a = line.indexOf('|');
+                int b = a < 0 ? -1 : line.indexOf('|', a + 1);
+                if (a <= 0 || b <= 0) continue;
+                String host = line.substring(0, a).trim();
+                String tok  = line.substring(a + 1, b).trim();
+                String exp  = line.substring(b + 1).trim();
+                if (host.startsWith("http") || !tok.startsWith("tok_")) continue;
+                long expSec;
+                try { expSec = Long.parseLong(exp); } catch (Exception ex) { expSec = 0L; }
+                if (expSec > 0 && expSec < minExp) continue;
+                list.add(host + "|" + tok);
+            }
+            sRemoteTokens = list.toArray(new String[list.size()]);
+            sRemoteTokensAt = now;
+            sRemoteTokensTtl = sRemoteTokens.length > 0 ? TOKENS_TTL_MS : TOKENS_FAIL_TTL_MS;
+            return sRemoteTokens;
+        } catch (Exception e) {
+            System.err.println("[MoaiAr] remote tokens failed: " + e);
+            sRemoteTokens = new String[0];
+            sRemoteTokensAt = now;
+            sRemoteTokensTtl = TOKENS_FAIL_TTL_MS;
+            return sRemoteTokens;
+        }
+    }
+
+    /**
+     * Prueba los tokens remotos con un MPD + init real. Devuelve el primero que
+     * reproduce; null si ninguno sirve para esta red.
+     */
+    private static String[] validateRemoteTokens(long now, long deadline, String relPath) {
+        final String probe = relPath != null && relPath.startsWith("live/")
+            ? relPath : FLOW_TOKEN_PROBE_PATH;
+        String[] list = loadRemoteTokens(now);
+        if (list == null || list.length == 0) return null;
+        int tries = 0;
+        for (String entry : list) {
+            if (tries >= 6 || System.currentTimeMillis() > deadline) break;
+            int cut = entry.indexOf('|');
+            if (cut <= 0) continue;
+            final String host = entry.substring(0, cut);
+            final String tok  = entry.substring(cut + 1);
+            final String url  = "https://" + host + "/" + tok + "/" + probe;
+            tries++;
+            if (isTokenMediaPlayable(url)) {
+                System.err.println("[MoaiAr] remote token ok " + host);
+                return cacheToken(host, tok, now);
+            }
         }
         return null;
     }

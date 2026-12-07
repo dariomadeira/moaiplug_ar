@@ -436,3 +436,25 @@ AmericaTV, Canal 90, TodoNoticias, C5N, ESPNHD, HBOHD): **8/8 = 200
 ---
 
 *Documento generado el 2 de diciembre de 2026.*
+---
+
+## v1.8.4: el token no está atado a la IP
+
+La causa raíz del 403 no era el token sino el **redirector**: cada IP solo puede
+pedir token a algunos nodos (`X-IP-Tos`). Pero un token ya minteado sirve desde
+cualquier red:
+
+- 5 tokens pedidos desde 5 IPs argentinas distintas (proxies) → MPD + init
+  (`ftyp`) OK desde Starlink AR, con `sip` distinto a la IP del que reproduce.
+- Un solo token reprodujo **230/230** canales Flow del catálogo (el `path` del
+  JWT no se valida).
+- GitHub Actions (Azure, US) no puede hablar con los redirectores ni reproducir
+  el CDN, pero sí puede mintear a través de proxies argentinos: ~11 tokens por
+  corrida.
+
+Por eso v1.8.4 consume un caché público de tokens refrescado cada 6 h
+(`dariomadeira/moai-flow-tokens`), los valida contra el canal que se abre y
+recién después cae a seeds/redirector fijo. Ver
+[`tokens_flow_compartidos.md`](tokens_flow_compartidos.md).
+
+---
