@@ -22,8 +22,10 @@ import sys
 import unicodedata
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit, urlunsplit
 
-ROOT = "/home/apogeo/moai/moaiplug_ar"
-MASTER = "/home/apogeo/pascua/assets/master.json"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MASTER = os.environ.get("PASCUA_MASTER") or os.path.abspath(
+    os.path.join(ROOT, "..", "..", "Decompilados", "pascua", "assets", "master.json")
+)
 # Instantánea del catálogo de moaiplug_free (ver tools/import_free_catalog.py).
 FREE_SNAPSHOT = os.path.join(ROOT, "tools", "data", "canales_free.json")
 MERGE_REPORT = os.path.join(ROOT, "build", "informe_merge_free.json")
@@ -747,8 +749,9 @@ def _write_java(rows):
         "    }",
         "}",
     ]
-    path = ("/home/apogeo/moai/moaiplug_ar/src/plugin/java/com/infomak/"
-            "moai/ar/MoaiCatalog.java")
+    path = os.path.join(
+        ROOT, "src", "plugin", "java", "com", "infomak", "moai", "ar", "MoaiCatalog.java"
+    )
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
     print(f"Escribí {path}")
@@ -797,8 +800,7 @@ def _write_manifest(rows):
         }
         for r in rows
     ]
-    path = "/home/apogeo/moai/moaiplug_ar/build/ult_canales.json"
-    import os
+    path = os.path.join(ROOT, "build", "ult_canales.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(canales, f, ensure_ascii=False, indent=2)
