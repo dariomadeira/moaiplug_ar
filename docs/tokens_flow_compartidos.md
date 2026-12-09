@@ -20,8 +20,9 @@ Repo público `dariomadeira/moai-flow-tokens`:
 - `tools/mint.py`: pide el seed de Flow a `201.235.66.{114,122,115,123}` a través
   de proxies argentinos (listas públicas), extrae `tok_` del 302 y guarda
   `host|tok|exp`.
-- `.github/workflows/refresh.yml`: corre cada 6 h en GitHub Actions y commitea
-  `tokens.txt` + `tokens.json`.
+- `.github/workflows/refresh.yml`: corre cada 3 h en GitHub Actions y commitea
+  `tokens.txt` + `tokens.json`. (Se pide cada 3 h, no cada 6, porque GitHub
+  retrasa/saltea los cron en repos poco activos; así caen suficientes runs.)
 - `tokens.txt`: lo que consume el plugin (una línea por token, comentarios con `#`).
 
 El runner de GitHub no está en Argentina y **no puede** hablar con los
@@ -42,7 +43,7 @@ argentinos para mintear: una corrida típica junta ~11 tokens en ~80 s.
 
 Así un usuario en una red donde `201.235.66.114` responde 403 igual reproduce,
 porque el token lo minteó otra IP. Los tokens duran 48 h y el refresh corre cada
-6 h, así que hay ~7 refrescos de margen.
+3 h, así que hay amplio margen de refrescos.
 
 ## Mantenimiento
 
@@ -54,7 +55,7 @@ porque el token lo minteó otra IP. Los tokens duran 48 h y el refresh corre cad
 ## Monitoreo y salud
 
 El repo `moai-flow-tokens` tiene un chequeo diario (`health.yml`) que falla si
-hay 0 tokens, si al mejor le quedan menos de 12 h o si no se refrescó en 9 h.
+hay 0 tokens, si al mejor le quedan menos de 12 h o si no se refrescó en 26 h.
 Cuando eso pasa:
 
 1. dispara `refresh.yml` de inmediato, y
