@@ -6,7 +6,7 @@
   "minContrato": 1,
   "maxContrato": 1,
   "clase": "com.infomak.moai.ar.MoaiArPlugin",
-  "sha256": "dde00b6ca7823905d41f5c6a6dc26c052fa7f26bef930afacd45e699394e4374",
+  "sha256": "03676f67efc50273013943fe3a631c6dfc887b4c3377c0599ce9f6740f0fd1ed",
   "canalInicial": "telefe",
   "canales": [
     {
@@ -972,7 +972,7 @@
     {
       "id": "amc_latin_america_1080p",
       "nombre": "AMC Latin America",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=AMC_logo_2019.svg&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/34/AMC_logo_2019.svg/960px-AMC_logo_2019.svg.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/amc_latin_america_1080p.png?v=9e579dcf",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/amc_latin_america_1080p.png?v=351bd7c4",
       "categoria": "Cine y Series",
@@ -1002,7 +1002,7 @@
     {
       "id": "axn_latin_america_south_1080p",
       "nombre": "AXN Latin America South",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=AXN_logo_%282015%29.svg&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/AXN_logo_%282015%29.svg/960px-AXN_logo_%282015%29.svg.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/axn_latin_america_south_1080p.png?v=b9fca73c",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/axn_latin_america_south_1080p.png?v=31d6e8fe",
       "categoria": "Cine y Series",
@@ -1282,7 +1282,7 @@
     {
       "id": "usa_network",
       "nombre": "USA Network",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=USA_Network_2025_logo.svg&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/5d/USA_Network_2025_logo.svg/330px-USA_Network_2025_logo.svg.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/usa_network.png?v=a789b964",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/usa_network.png?v=a789b964",
       "categoria": "Cine y Series",
@@ -2322,7 +2322,7 @@
     {
       "id": "radio_10",
       "nombre": "Radio 10",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=Logo-radio10.svg&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/14/Logo-radio10.svg/120px-Logo-radio10.svg.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/radio_10.png?v=3bcf2ee3",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/radio_10.png?v=3bcf2ee3",
       "categoria": "Radios",
@@ -2492,7 +2492,7 @@
     {
       "id": "10_cordoba",
       "nombre": "10 Córdoba",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=Canal_10_C%C3%B3rdoba_%28Logo_2025%29.svg&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1d/Canal_10_C%C3%B3rdoba_%28Logo_2025%29.svg/250px-Canal_10_C%C3%B3rdoba_%28Logo_2025%29.svg.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/10_cordoba.png?v=d15ba051",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/10_cordoba.png?v=d15ba051",
       "categoria": "Interior",
@@ -2582,7 +2582,7 @@
     {
       "id": "13_rio_cuarto",
       "nombre": "13 Río Cuarto",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=Canal_13_R%C3%ADo_Cuarto_%28Logo_2008%29.png&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b5/Canal_13_R%C3%ADo_Cuarto_%28Logo_2008%29.png/250px-Canal_13_R%C3%ADo_Cuarto_%28Logo_2008%29.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/13_rio_cuarto.png?v=c5a274cb",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/13_rio_cuarto.png?v=c5a274cb",
       "categoria": "Interior",
@@ -2602,7 +2602,7 @@
     {
       "id": "2_posadas",
       "nombre": "2 Posadas",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=Canal_2_Posadas_%28Logo_2022%29.png&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/Canal_2_Posadas_%28Logo_2022%29.png/330px-Canal_2_Posadas_%28Logo_2022%29.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/2_posadas.png?v=f9871fd4",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/2_posadas.png?v=f9871fd4",
       "categoria": "Interior",
@@ -2722,7 +2722,7 @@
     {
       "id": "50_ng_federal",
       "nombre": "50 NG Federal",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=Norte_Grande_Federal.png&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ed/Norte_Grande_Federal.png/250px-Norte_Grande_Federal.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/50_ng_federal.png?v=8187ca4b",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/50_ng_federal.png?v=8187ca4b",
       "categoria": "Interior",
@@ -2742,7 +2742,7 @@
     {
       "id": "7_bahia_blanca",
       "nombre": "7 Bahía Blanca",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=Eltrece_logotipo_2018.png&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/45/Eltrece_logotipo_2018.png/500px-Eltrece_logotipo_2018.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/7_bahia_blanca.png?v=0bcf4f90",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/7_bahia_blanca.png?v=0bcf4f90",
       "categoria": "Interior",
@@ -2752,7 +2752,7 @@
     {
       "id": "7_jujuy",
       "nombre": "7 Jujuy",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=Canal_Siete_Jujuy_%28Logo_2026%29.png&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9c/Canal_Siete_Jujuy_%28Logo_2026%29.png/330px-Canal_Siete_Jujuy_%28Logo_2026%29.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/7_jujuy.png?v=939925f0",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/7_jujuy.png?v=939925f0",
       "categoria": "Interior",
@@ -3492,7 +3492,7 @@
     {
       "id": "e_latin_america_1080p",
       "nombre": "E! Latin America",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=E%21_Logo_2012.svg&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/96/E%21_Logo_2012.svg/500px-E%21_Logo_2012.svg.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/e_latin_america_1080p.png?v=da3ca246",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/e_latin_america_1080p.png?v=5965fce0",
       "categoria": "General",
@@ -3502,7 +3502,7 @@
     {
       "id": "fx_latin_america_south_720p",
       "nombre": "FX Latin America South",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=FX_International_logo.svg&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4d/FX_International_logo.svg/960px-FX_International_logo.svg.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/fx_latin_america_south_720p.png?v=657072be",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/fx_latin_america_south_720p.png?v=5116dfcc",
       "categoria": "General",
@@ -3522,7 +3522,7 @@
     {
       "id": "mtv_latin_america_1080p",
       "nombre": "MTV Latin America",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=MTV_2021_%28brand_version%29.svg&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/68/MTV_2021_%28brand_version%29.svg/960px-MTV_2021_%28brand_version%29.svg.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/mtv_latin_america_1080p.png?v=7d9c762e",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/mtv_latin_america_1080p.png?v=7d9c762e",
       "categoria": "General",
@@ -4682,7 +4682,7 @@
     {
       "id": "tve",
       "nombre": "🇪🇸 TVE",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=TVE.svg&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e7/TVE.svg/1920px-TVE.svg.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/tve.png?v=369b1fb9",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/tve.png?v=369b1fb9",
       "categoria": "General",
@@ -4792,7 +4792,7 @@
     {
       "id": "mega_tv",
       "nombre": "MEGA TV",
-      "logo": "https://commons.wikimedia.org/w/thumb.php?f=MEGA.svg&w=250",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/8c/MEGA.svg/1280px-MEGA.svg.png",
       "logoLight": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/light/mega_tv.png?v=8c53176f",
       "logoDark": "https://raw.githubusercontent.com/dariomadeira/moaiplug_ar/refs/heads/main/assets/logos/dark/mega_tv.png?v=8c53176f",
       "categoria": "General",
